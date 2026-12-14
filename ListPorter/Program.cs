@@ -1,6 +1,6 @@
 ﻿/*
  * ListPorter - Upload standard or extended .m3u playlist files to Plex Media Server.
- * Copyright (C) 2020-2026 Richard Lawrence
+ * Copyright (C) 2020 Richard Lawrence
  * 
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -19,64 +19,104 @@
 
 namespace ListPorter
 {
-
-    sealed class Program
+    /// <summary>Entry point. Runs each stage of the playlist upload in order and returns the exit code.</summary>
+    internal sealed class Program
     {
-        static void Main(string[] args)
+        static int Main(string[] args)
         {
-            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            try
+            {
+                // Let's go UTF8!
+                Console.OutputEncoding = System.Text.Encoding.UTF8;
+            }
+            catch
+            {
+                // Oops, looks like we aren't
+            }
 
-            // Initialize logging
-            Logger.Initialise(Path.Combine(Globals.AppDataPath, "Logs"));
+            // Initialise logging
+            string logFolder = Path.Combine(Globals.AppDataPath, "Logs");
+            try
+            {
+                Logger.Initialise(logFolder);
+            }
+            catch (Exception ex)
+            {
+                // The logger is not available, so this can only go to the console
+                Console.WriteLine($"ERROR: Cannot open the log file in '{logFolder}': {ex.Message}");
+                return 1;
+            }
+
             Logger.Write("ListPorter started.", true);
 
-            // Parse command line arguments. Note: we must do this before showing the header
-            // because the header shows some of the user-defined settings and also logs the
-            // command line used. If we don't do this first, then the Plex Token won't be
-            // redacted in the log file.
-            CommandLineParser.ParseArguments(args);
+            try
+            {
+                // Parse the arguments before showing the header. The header shows some of the settings and
+                // logs the command line, and the Plex token is only redacted in the log once it is known.
+                CommandLineParser.ParseArguments(args);
 
-            // Show the header
-            ConsoleOutput.ShowHeader();
-            
-            // Check connectivity
-            if (PlexClient.CheckPlexConnectivity() == false)
-                System.Environment.Exit(1);
+                // Show the header
+                ConsoleOutput.ShowHeader();
 
-            // Find (or validate) the music library
-            PlexClient.LocatePlexMusicLibrary();
+                // Check connectivity
+                if (!PlexClient.CheckPlexConnectivity())
+                    return 1;
 
-            // Update the Plex library (if the option is enabled)
-            PlexClient.UpdatePlexLibrary();
+                // Find (or validate) the music library
+                if (!PlexClient.LocatePlexMusicLibrary())
+                    return 1;
 
-            // Fetch and store all tracks from the Plex library
-            PlexClient.FetchAndStoreTracks();
+                // Update the Plex library (if the option is enabled)
+                if (!PlexClient.UpdatePlexLibrary())
+                    return 1;
 
-            // Build fuzzy path map if fuzzy matching is enabled
-            PlexService.BuildFuzzyPathMap();
+                // Fetch and store all tracks from the Plex library
+                if (!PlexClient.FetchAndStoreTracks())
+                    return 1;
 
-            // Fetch and store all playlists from Plex
-            PlexClient.FetchAndStorePlaylists(true);
+                // Build fuzzy path map if fuzzy matching is enabled
+                if (!PlexService.BuildFuzzyPathMap())
+                    return 1;
 
-            // Find M3U/M3U8 files to import from the specified directory
-            PlaylistImporter.FindM3UToImport(Globals.PathToImport);
+                // Fetch and store all playlists from Plex
+                PlexClient.FetchAndStorePlaylists(true);
 
-            // Delete all playlists in Plex (if the option is enabled)
-            PlexClient.DeleteAllPlaylists();
+                // Find M3U/M3U8 files to import from the specified directory. Nothing to import isn't a failure.
+                if (!PlaylistImporter.FindM3UToImport(Globals.PathToImport))
+                    return 0;
 
-            // Loop through each M3U file found and process the playlist
-            foreach (var m3uFile in PlaylistImporter.M3UFilesToImport)
-                PlexService.ProcessPlaylist(m3uFile);
+                // Loop through each M3U file found and process the playlist. If the delete option is
+                // enabled, ProcessPlaylist deletes all Plex playlists once the first file has loaded.
+                foreach (var m3uFile in PlaylistImporter.M3UFilesToImport)
+                    PlexService.ProcessPlaylist(m3uFile);
 
-            // Mirror playlists if the option is enabled
-            if (Globals.MirrorPlaylists)
-                PlexService.MirrorPlaylists();
+                // Nothing loaded, so --delete never ran. Let's say something.
+                if (Globals.DeleteAll && !PlexClient.AllPlaylistsDeleted)
+                    Logger.Write("No playlist file could be loaded, so no playlists were deleted from Plex.");
 
-            ConsoleOutput.DisplayResults();
+                // Mirror playlists if the option is enabled
+                if (Globals.MirrorPlaylists)
+                    PlexService.MirrorPlaylists();
 
-            // Check for latest release
-            ConsoleOutput.CheckLatestRelease();
-            System.Environment.Exit(0);
+                ConsoleOutput.DisplayResults();
+
+                // Check for latest release
+                ConsoleOutput.CheckLatestRelease();
+
+                // Something failed along the way (it has already been logged), so let scripts know
+                if (PlexService.TotalFailures > 0)
+                    return 1;
+
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                // Any failure not handled where it happens ends the run here. The console gets the
+                // message, and the log file gets the full exception for troubleshooting.
+                Logger.Write($"Unexpected error: {PlexClient.GetFullExceptionMessage(ex)}");
+                Logger.Write(ex.ToString(), true);
+                return 1;
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 ﻿/*
  * ListPorter - Upload standard or extended .m3u playlist files to Plex Media Server.
- * Copyright (C) 2020-2026 Richard Lawrence
+ * Copyright (C) 2020 Richard Lawrence
  * 
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -19,21 +19,22 @@
 
 namespace ListPorter
 {
-    /// <summary>
-    /// This class provides helper methods for handling grammar-related tasks, such as pluralization.
-    /// </summary>
+    /// <summary>Builds counts such as "1 track" or "1,234 tracks".</summary>
     internal sealed class GrammarHelper
     {
         /// <summary>
         /// Pluralises a string based on the number provided.
         /// </summary>
-        /// <param name="number"></param>
-        /// <param name="singular"></param>
-        /// <param name="plural"></param>
-        /// <returns></returns>
+        /// <param name="number">The count to describe.</param>
+        /// <param name="singular">The text to use when the number is 1.</param>
+        /// <param name="plural">The text to use for any other number.</param>
+        /// <returns>The number followed by the singular or plural text, for example '1 track' or '1,234 tracks'.</returns>
         public static string Pluralise(int number, string singular, string plural)
         {
-            return number == 1 ? $"{number} {singular}" : $"{number:N0} {plural}";
+            if (number == 1)
+                return $"{number} {singular}";
+            else
+                return $"{number:N0} {plural}";
         }
     }
 }

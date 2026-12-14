@@ -1,6 +1,6 @@
 ﻿/*
  * ListPorter - Upload standard or extended .m3u playlist files to Plex Media Server.
- * Copyright (C) 2020-2026 Richard Lawrence
+ * Copyright (C) 2020 Richard Lawrence
  * 
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -18,6 +18,7 @@
  */
 
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace ListPorter
 {
@@ -27,9 +28,14 @@ namespace ListPorter
     /// </summary>
     internal static class Logger
     {
+        /// <summary>The open log file, or null before Initialise and after Shutdown.</summary>
         private static StreamWriter? _writer;
+        /// <summary>True once Initialise has run.</summary>
         private static bool _initialised;
-        private static readonly object _lock = new();
+        /// <summary>Keeps the SIGTERM handler registered for the life of the process.</summary>
+        private static PosixSignalRegistration? _sigtermRegistration;
+        /// <summary>Stops two threads writing to the log file at once.</summary>
+        private static readonly Lock _lock = new();
 
         /// <summary>
         /// Initialise the logger with the specified log folder path. This will create the folder if it doesn't exist,
@@ -49,6 +55,8 @@ namespace ListPorter
 
                 Directory.CreateDirectory(logFolderPath);
 
+                // Delete log files older than 14 days
+
                 foreach (var file in Directory.GetFiles(logFolderPath, "*.log"))
                 {
                     DateTime lastModified = File.GetLastWriteTime(file);
@@ -56,7 +64,7 @@ namespace ListPorter
                         File.Delete(file);
                 }
 
-                string logFileName = $"log-{DateTime.Now:yyyy-MM-dd}.log";
+                string logFileName = $"log-{DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.log";
                 string logFilePath = Path.Combine(logFolderPath, logFileName);
 
                 _writer = new StreamWriter(new FileStream(logFilePath, FileMode.Append, FileAccess.Write, FileShare.Read))
@@ -71,14 +79,26 @@ namespace ListPorter
                     Shutdown();
                     e.Cancel = false;
                 };
+                _sigtermRegistration = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+                {
+                    Write("SIGTERM received, shutting down...");
+                    Shutdown();
+                    context.Cancel = false;
+                });
                 AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
                 {
-                    // Make sure that the cursor is visible again if we crash
-                    Console.CursorVisible = true;
+                    // Make sure that the cursor is visible again if we crash (not possible when output is redirected)
+                    if (!Console.IsOutputRedirected)
+                        Console.CursorVisible = true;
+
+                    // Keep a record of the crash in the log file (file only, as the runtime reports it on the console)
+                    Write($"Unhandled exception: {e.ExceptionObject}", true);
                 };
 
                 // Hide the console cursor to prevent it from distracting from log messages
-                Console.CursorVisible = false;
+                // (not possible when output is redirected, so skip it then)
+                if (!Console.IsOutputRedirected)
+                    Console.CursorVisible = false;
 
                 _initialised = true;
             }
@@ -88,6 +108,7 @@ namespace ListPorter
         /// Write a message to the log file and console with a timestamp.
         /// </summary>
         /// <param name="message">The message to log</param>
+        /// <param name="verbose">True to write to the log file only. False (the default) also writes to the console.</param>
         public static void Write(string message, bool verbose = false)
         {
             lock (_lock)
@@ -109,6 +130,10 @@ namespace ListPorter
                 if (!string.IsNullOrEmpty(Globals.PlexToken))
                     logEntry = logEntry.Replace(Globals.PlexToken, "[PLEX-TOKEN]");
 
+                // Redact the Plex machine identifier from log entries
+                if (!string.IsNullOrEmpty(Globals.MachineIdentifier))
+                    logEntry = logEntry.Replace(Globals.MachineIdentifier, "[PLEX-MACHINE-ID]");
+
                 _writer.WriteLine(logEntry);
                 if (!verbose)
                     Console.WriteLine($"[{tsTime}] {message}");
@@ -123,8 +148,8 @@ namespace ListPorter
         /// <returns>The message with any email address masked, or unchanged if the user isn't an email address</returns>
         private static string MaskPlexUser(string message)
         {
-            const string prefix = "Uploading to Plex user: ";
-            string user = message[prefix.Length..];
+            const string Prefix = "Uploading to Plex user: ";
+            string user = message[Prefix.Length..];
 
             int at = user.IndexOf('@');
             if (at < 0)
@@ -133,12 +158,15 @@ namespace ListPorter
             string local = user[..at];
             string domain = user[(at + 1)..];
 
-            return prefix + MaskKeepingEnds(local, false) + "@" + MaskKeepingEnds(domain, true);
+            return Prefix + MaskKeepingEnds(local, false) + "@" + MaskKeepingEnds(domain, true);
         }
 
         /// <summary>
         /// Replaces every character with '*' except the first and last, and optionally except for dots.
         /// </summary>
+        /// <param name="value">The text to mask.</param>
+        /// <param name="keepDots">True to leave dots unmasked.</param>
+        /// <returns>The text with every character except the first and last replaced by '*'.</returns>
         private static string MaskKeepingEnds(string value, bool keepDots)
         {
             char[] chars = value.ToCharArray();
@@ -152,13 +180,14 @@ namespace ListPorter
         }
 
         /// <summary>
-        /// Close the log file cleanly. Called automatically on process exit and CTRL+C, so marked
-        /// as private since it doesn't really need to be called explicitly.
+        /// Close the log file cleanly. Called automatically when the process exits and
+        /// when someone presses CTRL+C.
         /// </summary>
         private static void Shutdown()
         {
             // Restore the console cursor visibility
-            Console.CursorVisible = true;
+            if (!Console.IsOutputRedirected)
+                Console.CursorVisible = true;
 
             lock (_lock)
             {

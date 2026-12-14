@@ -1,6 +1,6 @@
 ﻿/*
  * ListPorter - Upload standard or extended .m3u playlist files to Plex Media Server.
- * Copyright (C) 2020-2026 Richard Lawrence
+ * Copyright (C) 2020 Richard Lawrence
  * 
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -19,13 +19,15 @@
 
 namespace ListPorter
 {
+    /// <summary>Formats .NET versions as semantic versions.</summary>
     internal sealed class VersionHelper
     {
         /// <summary>
         /// Given a .NET Version object, outputs the version in a semantic version format.
         /// If the build number is greater than 0, it appends "(dev build X)" to the version string.
         /// </summary>
-        /// <returns></returns>
+        /// <param name="netVersion">The version to format, or null.</param>
+        /// <returns>The version as major.minor.revision, with " (dev build N)" added when the build number is above 0.</returns>
         public static string OutputVersion(Version? netVersion)
         {
             if (netVersion == null)
@@ -34,12 +36,10 @@ namespace ListPorter
             // Use major.minor.revision from version, defaulting patch to 0 if missing
             int major = netVersion.Major;
             int minor = netVersion.Minor;
-            int revision = netVersion.Revision >= 0 ? netVersion.Revision : 0;
+            int revision = Math.Max(netVersion.Revision, 0);
 
-            // Build the base semantic version string
             string result = $"{major}.{minor}.{revision}";
 
-            // Append "(dev build x)" if build is greater than 0
             if (netVersion.Build > 0)
                 result += $" (dev build {netVersion.Build})";
 
