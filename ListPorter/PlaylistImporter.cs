@@ -1,6 +1,6 @@
 ﻿/*
  * ListPorter - Upload standard or extended .m3u playlist files to Plex Media Server.
- * Copyright (C) 2020-2026 Richard Lawrence
+ * Copyright (C) 2020 Richard Lawrence
  * 
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -17,6 +17,8 @@
  * < https://www.gnu.org/licenses/>.
  */
 
+using System.Globalization;
+
 namespace ListPorter
 {
     /// <summary>
@@ -30,16 +32,19 @@ namespace ListPorter
         /// <summary>Name of the playlist being imported</summary>
         public static string ImportedPlaylistTitle { get; set; } = "";
 
+        /// <summary>Prefixes that some programs add to the file path in a playlist</summary>
+        private static readonly string[] FilePrefixes = ["file-relative://", "file://"];
 
         /// <summary>
         /// Finds M3U or M3U8 files to import based on the input file path or directory.
-        /// If the input is a single M3U/M3U8 file, its full path is added to the global array.
-        /// If the input is a directory, all M3U/M3U8 files (non-recursive) in the directory are added to the global array.
+        /// If the input is a single M3U/M3U8 file, its full path is added to M3UFilesToImport.
+        /// If the input is a directory, all M3U/M3U8 files (non-recursive) in the directory are added to M3UFilesToImport.
         /// </summary>
         /// <param name="filePathOrFile">The file or directory path to search for M3U or M3U8 files.</param>
-        public static void FindM3UToImport(string filePathOrFile)
+        /// <returns>true if at least one file was found, false if there is nothing to import</returns>
+        public static bool FindM3UToImport(string filePathOrFile)
         {
-            // Initialize or clear the global array for storing M3U/M3U8 files to import
+            // Reset the list of m3u (or m3u8) files to import
             M3UFilesToImport = [];
 
             // Check if the input is a file or directory.
@@ -48,40 +53,41 @@ namespace ListPorter
                 // Check if the file has a .m3u or .m3u8 extension
                 string extension = Path.GetExtension(filePathOrFile).ToLowerInvariant();
                 if (extension == ".m3u" || extension == ".m3u8")
-                {
                     M3UFilesToImport.Add(Path.GetFullPath(filePathOrFile));
-                }
                 else
-                {
                     throw new FileNotFoundException($"The file '{filePathOrFile}' is not a valid M3U or M3U8 file.");
-                }
             }
             else if (Directory.Exists(filePathOrFile))
             {
-                // If the input is a directory, find all .m3u and .m3u8 files in the directory (non-recursive)
-                var m3uFiles = Directory.GetFiles(filePathOrFile, "*.m3u");
-                var m3u8Files = Directory.GetFiles(filePathOrFile, "*.m3u8");
+                // If the input is a directory, find all .m3u and .m3u8 files in the directory (non-recursive).
+                // The extension is checked here rather than using a "*.m3u" wildcard, because on Windows that
+                // wildcard also returns .m3u8 files, which would then be queued twice. The list is sorted so
+                // that "the first file with a title wins" is the same on every operating system.
+                var files = Directory.GetFiles(filePathOrFile).Where(file =>
+                {
+                    string extension = Path.GetExtension(file);
+                    return extension.Equals(".m3u", StringComparison.OrdinalIgnoreCase) || extension.Equals(".m3u8", StringComparison.OrdinalIgnoreCase);
+                }).Order(StringComparer.Ordinal);
 
-                foreach (var file in m3uFiles.Concat(m3u8Files))
+                foreach (var file in files)
                     M3UFilesToImport.Add(Path.GetFullPath(file));
             }
             else
-            {
                 throw new FileNotFoundException($"The path '{filePathOrFile}' does not exist or is not valid.");
-            }
 
-            // Count the number of m3u files found and if it's zero, exit the program
+            // If there are no m3u files then there is nothing to do
 
             if (M3UFilesToImport.Count == 0)
             {
                 Logger.Write($"Could not find any m3u or m3u8 files to import in: {Globals.PathToImport}");
-                System.Environment.Exit(0);
+                return false;
             }
 
+            return true;
         }
 
         /// <summary>
-        /// Loads an M3U playlist from a file, parses it, and populates the importedPlaylist list.
+        /// Loads an M3U playlist from a file, parses it, and populates Globals.ImportedPlaylist.
         /// If no #PLAYLIST directive is found, the filename (excluding path and extension) is used as the playlist title.
         /// </summary>
         /// <param name="filePath">The full path to the M3U file.</param>
@@ -104,16 +110,27 @@ namespace ListPorter
             var lines = File.ReadAllLines(filePath);
             bool playlistTitleFound = false;
             int failed = 0, added = 0;
+            int extInfDuration = 0;  // From the latest #EXTINF line, kept until the path line that follows it
+            string extInfText = "";
 
             foreach (var rawLine in lines)
             {
-                // Trim whitespace and normalize the line to NFC form to ensure consistent handling of Unicode characters
+                // Trim whitespace and normalise the line to NFC form so accented characters compare equal however they were typed
                 string line = rawLine.Trim().Normalize(System.Text.NormalizationForm.FormC);
 
-                if (string.IsNullOrEmpty(line) || line.StartsWith('#') && !line.StartsWith("#PLAYLIST:", StringComparison.CurrentCulture))
+                if (line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
+                {
+                    (extInfDuration, extInfText) = ParseExtInf(line);
+                    continue;
+                }
+
+                bool isBlank = string.IsNullOrEmpty(line);
+                bool isComment = line.StartsWith('#') && !line.StartsWith("#PLAYLIST:", StringComparison.Ordinal);
+
+                if (isBlank || isComment)
                     continue;
 
-                if (line.StartsWith("#PLAYLIST:", StringComparison.CurrentCulture))
+                if (line.StartsWith("#PLAYLIST:", StringComparison.Ordinal))
                 {
                     ImportedPlaylistTitle = line[10..].Trim();
                     playlistTitleFound = true;
@@ -123,7 +140,7 @@ namespace ListPorter
                 {
                     // Some programs appear to store the file path with a prefix like "file-relative://" or "file://"
                     // which isn't strictly part of the M3U specification - so we should remove these.
-                    foreach (var prefix in new[] { "file-relative://", "file://" })
+                    foreach (var prefix in FilePrefixes)
                         if (line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                         {
                             line = line[prefix.Length..];
@@ -135,12 +152,19 @@ namespace ListPorter
 
                     // See if we can find the item stored within Plex
                     long ratingKey = PlexService.GetRatingKeyFromFilePath(rewrittenLine);
+
+                    // If the path didn't match, the user can allow us to try the #EXTINF details instead
+                    if (ratingKey == -1 && Globals.FallbackMatching)
+                        ratingKey = PlexService.GetRatingKeyFromExtInf(extInfDuration, extInfText);
+
                     if (ratingKey == -1)
                     {
-                        if (rewrittenLine == line)
+                        if (Globals.FallbackMatching && extInfText.Length > 0)
+                            Logger.Write($"No match found in Plex library {Globals.PlexLibrary} for path '{line}' or #EXTINF '{extInfText}' in: {filePath}", verbosity);
+                        else if (rewrittenLine == line)
                             Logger.Write($"No match found in Plex library {Globals.PlexLibrary} for path '{line}' in: {filePath}", verbosity);
                         else
-                            Logger.Write($"No match found in Plex library {Globals.PlexLibrary} for path '{rewrittenLine}' (tranformed from '{line}') in: {filePath}", verbosity);
+                            Logger.Write($"No match found in Plex library {Globals.PlexLibrary} for path '{rewrittenLine}' (transformed from '{line}') in: {filePath}", verbosity);
 
                         failed++;
                         playlistImportErrors++;
@@ -149,7 +173,7 @@ namespace ListPorter
                         if (playlistImportErrors == 5)
                         {
                             verbosity = true;  // Switch to verbose logging after 5 errors
-                            Logger.Write($"Showing only first 5 unmatched audio tracks in this playlist - see logs for further matching errors.", false);
+                            Logger.Write("Showing only first 5 unmatched audio tracks in this playlist - see logs for further matching errors.", false);
                         }
                     }
                     else
@@ -165,6 +189,10 @@ namespace ListPorter
                         if (Globals.VerboseMode)
                             Logger.Write($"Added to playlist: {rewrittenLine} (ratingKey: {ratingKey})", true);
                     }
+
+                    // An #EXTINF line only applies to the path line that follows it
+                    extInfDuration = 0;
+                    extInfText = "";
                 }
             }
 
@@ -184,6 +212,7 @@ namespace ListPorter
             if (added == 0 && failed > 0)
             {
                 Logger.Write($"Warning: All {GrammarHelper.Pluralise(failed, "item", "items")} in '{ImportedPlaylistTitle}' failed to match Plex database!");
+                PlexService.TotalFailures++;
                 return false;
             }
 
@@ -200,11 +229,36 @@ namespace ListPorter
         }
 
         /// <summary>
-        /// Takes a path and rewrites it depending on whether useLinuxPaths is configured and if there are any search and replace paramaters defined.
+        /// Splits an #EXTINF line into its duration and its text. The line looks like "#EXTINF:263,Title - Artist",
+        /// and some programs put attributes between the duration and the comma.
+        /// </summary>
+        /// <param name="line">The whole #EXTINF line.</param>
+        /// <returns>The duration in seconds (0 if it is missing or invalid) and the text after the first comma.</returns>
+        private static (int Duration, string Text) ParseExtInf(string line)
+        {
+            string details = line["#EXTINF:".Length..];
+            int commaIndex = details.IndexOf(',', StringComparison.Ordinal);
+            if (commaIndex == -1)
+                return (0, "");
+
+            // The duration is the first word, as anything after it is an attribute
+            string[] lengthWords = details[..commaIndex].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            string text = details[(commaIndex + 1)..].Trim();
+            if (lengthWords.Length == 0)
+                return (0, text);
+
+            if (!double.TryParse(lengthWords[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double length) || length <= 0)
+                return (0, text);
+
+            return ((int)Math.Round(length), text);
+        }
+
+        /// <summary>
+        /// Takes a path and rewrites it depending on whether Globals.PathStyleOption is set and if there are any search and replace parameters defined.
         /// </summary>
         /// <param name="path">Path and filename of a file</param>
         /// <returns>Converted path and filename</returns>
-        static string RewriteLocation(string path)
+        private static string RewriteLocation(string path)
         {
             // Strip any leading or trailing whitespace
             string newPath = path.Trim();
@@ -222,18 +276,18 @@ namespace ListPorter
                 newPath = newPath.Replace('/', '\\');
             }
 
-            // Do other search and repace here
+            // Do other search and replace here
 
             if (!string.IsNullOrEmpty(Globals.FindText))
                 newPath = newPath.Replace(Globals.FindText, Globals.ReplaceText, StringComparison.CurrentCultureIgnoreCase);
 
-            // If basePath is set, ensure the path is relative to it
+            // If a base path is set, put it in front of the path
             if (!string.IsNullOrEmpty(Globals.BasePath))
             {
-                // Remove the . from the beginning of the path
-                if (newPath.StartsWith('.'))
+                // Remove the . from the beginning of a path that starts with ./ or .\
+                if (newPath.StartsWith("./", StringComparison.Ordinal) || newPath.StartsWith(".\\", StringComparison.Ordinal))
                     newPath = newPath[1..];
-                // Blindly prepend the base-path, it'll be up the user to correctly set path seperators
+                // Blindly prepend the base-path, it'll be up to the user to correctly set path separators
                 newPath = Globals.BasePath + newPath;
 
             }

@@ -1,6 +1,6 @@
 ﻿/*
  * ListPorter - Upload standard or extended .m3u playlist files to Plex Media Server.
- * Copyright (C) 2020-2026 Richard Lawrence
+ * Copyright (C) 2020 Richard Lawrence
  * 
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -21,6 +21,7 @@ using System.Reflection;
 
 namespace ListPorter
 {
+    /// <summary>Holds the settings and the data shared between the stages.</summary>
     internal sealed class Globals
     {
         /// <summary>
@@ -47,9 +48,17 @@ namespace ListPorter
             public long RatingKey { get; set; }
             /// <summary>The file path of the track.</summary>
             public string FilePath { get; set; } = string.Empty;
+            /// <summary>The duration of the track in whole seconds, or 0 if unknown. Only set for tracks from Plex.</summary>
+            public int Duration { get; set; }
+            /// <summary>The track title reduced to lowercase letters and digits. Only set for tracks from Plex.</summary>
+            public string NormalisedTitle { get; set; } = string.Empty;
+            /// <summary>The track artist reduced to lowercase letters and digits. Only set for tracks from Plex.</summary>
+            public string NormalisedArtist { get; set; } = string.Empty;
+            /// <summary>The album artist reduced to lowercase letters and digits. Only set for tracks from Plex.</summary>
+            public string NormalisedAlbumArtist { get; set; } = string.Empty;
         }
 
-        // Path re-writing options
+        /// <summary>How song paths in a playlist are rewritten.</summary>
         public enum PathStyle
         {
             /// <summary>Do nothing</summary>
@@ -91,6 +100,9 @@ namespace ListPorter
         /// <summary>Update the Plex library before adding playlists</summary>
         public static bool UpdateLibrary { get; set; }
 
+        /// <summary>Match tracks by the duration and text of the #EXTINF line when path matching fails</summary>
+        public static bool FallbackMatching { get; set; }
+
         /// <summary>Text to find in file paths</summary>
         public static string FindText { get; set; } = "";
 
@@ -111,10 +123,13 @@ namespace ListPorter
         #region Internal settings
 
         /// <summary>Path to the app data folder</summary>
-        public static string AppDataPath { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ListPorter");
+        public static string AppDataPath { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "ListPorter");
 
         /// <summary>Current application version</summary>
         public static Version ProgramVersion { get; } = Assembly.GetExecutingAssembly().GetName().Version!;
+
+        /// <summary>Machine identifier of the Plex server, or empty until connected</summary>
+        public static string MachineIdentifier { get; set; } = "";
 
         /// <summary>List of all audio tracks in the Plex library</summary>
         public static List<TrackInfo> PlexTrackList { get; set; } = [];

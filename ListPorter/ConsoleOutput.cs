@@ -1,6 +1,6 @@
 ﻿/*
  * ListPorter - Upload standard or extended .m3u playlist files to Plex Media Server.
- * Copyright (C) 2020-2026 Richard Lawrence
+ * Copyright (C) 2020 Richard Lawrence
  * 
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -17,24 +17,25 @@
  * < https://www.gnu.org/licenses/>.
  */
 
-using System.Globalization;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace ListPorter
 {
+    /// <summary>Writes the usage text, header, results and warnings to the console.</summary>
     internal sealed class ConsoleOutput
     {
         /// <summary>
-        /// Displays the usage information to the user and optional error message.
+        /// Displays the usage information and an optional error message, then ends the program. The exit code
+        /// is 1 when there is an error message and 0 when there isn't.
         /// </summary>
-        /// <param name="errorMessage">Error message</param>
+        /// <param name="errorMessage">The error to show after the usage, or empty for none.</param>
+        [DoesNotReturn]
         public static void DisplayUsage(string errorMessage = "")
         {
-            Console.WriteLine($"Usage: {System.AppDomain.CurrentDomain.FriendlyName} -s <address>[:<port>] -t <token> [-l <library>] -i <path> [options]\n" +
+            Console.WriteLine($"Usage: {System.AppDomain.CurrentDomain.FriendlyName} [-s <address>[:<port>]] -t <token> [-l <library>] -i <path> [options]\n" +
                                 "Upload standard or extended .m3u playlist files to Plex Media Server.\n");
-
 
             if (string.IsNullOrEmpty(errorMessage))
                 Console.WriteLine($"This is version {VersionHelper.OutputVersion(Globals.ProgramVersion)}, copyright © 2020-{DateTime.Now.Year} Richard Lawrence.\n" +
@@ -54,18 +55,22 @@ namespace ListPorter
         }
 
         /// <summary>
-        /// Outputs the command line options and their descriptions in a formatted manner, grouped by sections.
+        /// Prints the command line options and their descriptions in sections, wrapped to the console width.
         /// </summary>
-        static void PrintOptionsWithDescriptions()
+        private static void PrintOptionsWithDescriptions()
         {
             // Define sections and their options + descriptions
-            var sections = new Dictionary<string, (string option, string description)[]>
+            Dictionary<string, (string option, string description)[]> sections = new()
             {
                 ["Mandatory arguments"] =
                 [
-                    ("-s, --server <address>[:<port>]", "Plex server address. Prefix with https:// for a secure connection. The port is optional and defaults to 32400."),
                     ("-t, --token <token>", "Plex authentication token used to access the server."),
                     ("-i, --import <path>", "Path to a single .m3u or .m3u8 playlist file, or to a directory containing playlist files to import.")
+                ],
+
+                ["Server options"] =
+                [
+                    ("-s, --server <address>[:<port>]", "Plex server address. Defaults to 127.0.0.1. Prefix with https:// for a secure connection. The port is optional and defaults to 32400.")
                 ],
 
                 ["Library options"] =
@@ -85,8 +90,13 @@ namespace ListPorter
                     ("-w, --windows", "Force backslashes in song paths. Use this when the Plex server is running on Windows."),
                     ("-f, --find <text>", "Find text within each song path so that it can be replaced. Disables fuzzy path matching."),
                     ("-r, --replace <text>", "Replace the text found by --find with <text>. If omitted, the found text is removed. Requires --find."),
-                    ("-b, --base-path <path>", "Base path to prepend to relative song paths in the playlist. Disables fuzzy path matching."),
+                    ("-b, --base-path <path>", "Base path to prepend to every song path in the playlist. Disables fuzzy path matching."),
                     ("-x, --exact-only", "Disable fuzzy path matching so that only exact path matches are used. By default, if no exact match is found then the last three parts of the path (artist, album and track) are compared.")
+                ],
+
+                ["Fallback matching options"] =
+                [
+                    ("-fm, --fallback-match", "If a track cannot be matched by path, try to match it by the duration and the artist and title text on its #EXTINF line. If that finds nothing, a second attempt matches by the duration and the title only, ignoring the artist (the least strict match, shown as such in the log). If several Plex tracks fit, the one with the largest ratingKey (usually the newest) is used.")
                 ],
 
                 ["Other options"] =
@@ -99,14 +109,21 @@ namespace ListPorter
             };
 
             // Determine max line width (at least 50 chars, or console width - 5)
-            int maxLineWidth = Math.Max(Console.WindowWidth, 50) - 5;
+            // (reading the width throws when output is redirected, so assume 80 then)
+            int consoleWidth;
+            if (Console.IsOutputRedirected)
+                consoleWidth = 80;
+            else
+                consoleWidth = Console.WindowWidth;
+
+            int maxLineWidth = Math.Max(consoleWidth, 50) - 5;
 
             // Find max option length across all sections for consistent column width
             int firstColWidth = 0;
             foreach (var section in sections.Values)
                 foreach (var (option, _) in section)
                     firstColWidth = Math.Max(firstColWidth, option.Length);
-            firstColWidth += 2; // 2-character gap
+            firstColWidth += 2;  // 2-character gap
 
             // Print each section followed by the options
             foreach (var (header, options) in sections)
@@ -118,26 +135,24 @@ namespace ListPorter
                 foreach (var (option, description) in options)
                 {
                     // Wrap description
-                    var wrapped = WrapText(description, maxLineWidth - firstColWidth - 1); // -1 for extra indent
+                    var wrapped = WrapText(description, maxLineWidth - firstColWidth - 1);  // -1 for extra indent
                     bool firstLine = true;
 
                     foreach (var line in wrapped)
                     {
                         if (firstLine)
                         {
-                            // first line: 1-char indent + option + description
+                            // First line: a 1-character indent, the option, then the description.
                             Console.WriteLine(" " + option.PadRight(firstColWidth) + line);
                             firstLine = false;
                         }
                         else
-                        {
-                            // wrapped lines: 1-char indent + firstColWidth spaces + 1 space + text
+                            // Later lines: a 1-character indent, firstColWidth spaces, 1 space, then the text.
                             Console.WriteLine(new string(' ', firstColWidth + 2) + line);
-                        }
                     }
                 }
 
-                Console.WriteLine(); // single newline between sections
+                Console.WriteLine();  // single newline between sections
             }
 
         }
@@ -145,9 +160,9 @@ namespace ListPorter
         /// <summary>
         /// Given a block of text and a maximum line width, yields lines of text wrapped at word boundaries.
         /// </summary>
-        /// <param name="text"></param>
-        /// <param name="maxWidth"></param>
-        /// <returns></returns>
+        /// <param name="text">The text to wrap.</param>
+        /// <param name="maxWidth">The most characters allowed on a line.</param>
+        /// <returns>The lines of text, each no longer than maxWidth unless a single word is longer.</returns>
         private static IEnumerable<string> WrapText(string text, int maxWidth)
         {
             var words = text.Split(' ');
@@ -155,27 +170,30 @@ namespace ListPorter
 
             foreach (var word in words)
             {
-                if (line.Length + word.Length + (line.Length > 0 ? 1 : 0) > maxWidth)
+                int spaceWidth = 0;
+                if (line.Length > 0)
+                    spaceWidth = 1;
+
+                if (line.Length + word.Length + spaceWidth > maxWidth)
                 {
                     yield return line.ToString();
                     line.Clear();
                 }
 
-                if (line.Length > 0) line.Append(' ');
+                if (line.Length > 0)
+                    line.Append(' ');
+
                 line.Append(word);
             }
 
-            if (line.Length > 0) yield return line.ToString();
+            if (line.Length > 0)
+                yield return line.ToString();
         }
 
-
         /// <summary>
-        /// Displays the application header and configuration details in the console.
+        /// Prints the banner and the main settings (server, import path and any path rewriting options),
+        /// then logs the environment details.
         /// </summary>
-        /// <remarks>This method outputs a formatted header, including the application name, version,
-        /// copyright information,  and a brief description of its functionality. It also displays key configuration
-        /// details such as the Plex  server connection, library ID, import path, and any additional flags or path
-        /// rewriting options.</remarks>
         public static void ShowHeader()
         {
             string line = new('─', 70);
@@ -186,21 +204,29 @@ namespace ListPorter
             Console.WriteLine();
 
             // Prepare titles + content
-            var items = new List<(string Title, string Value)>
-            {
-                ("Plex server:", $"{(Globals.UsingSecureConnection ? "https://" : "http://")}{Globals.PlexHost}:{Globals.PlexPort}"),
+            string scheme = "http://";
+            if (Globals.UsingSecureConnection)
+                scheme = "https://";
+
+            List<(string Title, string Value)> items =
+            [
+                ("Plex server:", $"{scheme}{Globals.PlexHost}:{Globals.PlexPort}"),
                 ("Import path:", Globals.PathToImport)
-            };
+            ];
             if (Globals.UsingPathRewriting)
             {
                 if (!string.IsNullOrEmpty(Globals.FindText))
                 {
+                    string replaceText = Globals.ReplaceText;
+                    if (string.IsNullOrEmpty(replaceText))
+                        replaceText = "(nothing)";
+
                     items.Add(("Find text:", Globals.FindText));
-                    items.Add(("Replace with:", string.IsNullOrEmpty(Globals.ReplaceText) ? "(nothing)" : Globals.ReplaceText));
+                    items.Add(("Replace with:", replaceText));
                 }                
                 items.Add(("Path style:", Globals.PathStyleOption.ToString()));
                 if (!string.IsNullOrEmpty(Globals.BasePath))
-                    items.Add(("Base path:", string.IsNullOrEmpty(Globals.BasePath) ? "(not set)" : Globals.BasePath));
+                    items.Add(("Base path:", Globals.BasePath));
             }
 
             // Find longest title length
@@ -223,10 +249,10 @@ namespace ListPorter
         /// </summary>
         private static void LogEnvironmentInfo()
         {
-            var dotnet = RuntimeInformation.FrameworkDescription;
-            var os = RuntimeInformation.OSDescription.Trim();
+            string dotnet = RuntimeInformation.FrameworkDescription;
+            string os = RuntimeInformation.OSDescription.Trim();
 
-            var archName = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
+            string archName = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
 
             Logger.Write($"Running {VersionHelper.OutputVersion(Globals.ProgramVersion)} on {dotnet} ({os}, {archName})", true);
 
@@ -263,7 +289,11 @@ namespace ListPorter
         public static void DisplayResults()
         {
             Logger.Write($"Playlist statistics: {PlexService.TotalPlaylistsSkipped} skipped, {PlexService.TotalPlaylistsCreated} created, {PlexService.TotalPlaylistsUpdated} updated and {PlexService.TotalPlaylistsDeleted} deleted.");
-            Logger.Write($"ListPorter finished.");
+
+            if (PlexService.TotalFallbackMatches > 0)
+                Logger.Write($"{GrammarHelper.Pluralise(PlexService.TotalFallbackMatches, "track", "tracks")} matched using fallback matching (instead of path). See the log for details.");
+
+            Logger.Write("ListPorter finished.");
 
             if (PlexService.TotalImportErrors > 0)
             {
@@ -273,14 +303,27 @@ namespace ListPorter
                 Console.ResetColor();
                 Console.WriteLine("    This can happen if paths differ or Plex hasn’t scanned new files yet.");
                 Console.WriteLine("    For more information, please read the FAQ:");
-                Console.WriteLine("      https://github.com/mrsilver76/listporter/FAQ.md#tracks");
+                Console.WriteLine("      https://github.com/mrsilver76/listporter/blob/main/FAQ.md#tracks");
+            }
+
+            if (PlexService.TotalDuplicateTitlesSkipped > 0)
+            {
+                Console.WriteLine();
+                Console.ForegroundColor = ConsoleColor.Yellow;
+                Console.WriteLine($" ⚠️ Warning: {GrammarHelper.Pluralise(PlexService.TotalDuplicateTitlesSkipped, "playlist file", "playlist files")} not uploaded because the playlist name was already used!");
+                Console.ResetColor();
+                Console.WriteLine("    ListPorter can only match playlists on Plex by their title.");
+                Console.WriteLine("    Since you have more than one playlist with the same title, only");
+                Console.WriteLine("    the first one has been uploaded and the others have been skipped.");
+                Console.WriteLine("    For more information, please read the FAQ:");
+                Console.WriteLine("      https://github.com/mrsilver76/listporter/blob/main/FAQ.md#duplicate");
             }
         }
 
         /// <summary>
         /// Display a warning if there were any fuzzy match conflicts during the import process.
         /// </summary>
-        /// <param name="count"></param>
+        /// <param name="count">The number of tracks with conflicting paths.</param>
         public static void DisplayFuzzyMatchConflicts(int count)
         {
             Console.WriteLine();
@@ -289,9 +332,7 @@ namespace ListPorter
             Console.ResetColor();
             Console.WriteLine("    Fuzzy matching cannot resolve duplicates with the same structure.");
             Console.WriteLine("    For more information, please read the FAQ:");
-            Console.WriteLine("      https://github.com/mrsilver76/listporter/FAQ.md#fuzzy");
-            
-            System.Environment.Exit(1);
+            Console.WriteLine("      https://github.com/mrsilver76/listporter/blob/main/FAQ.md#fuzzy");
         }
 
     }
